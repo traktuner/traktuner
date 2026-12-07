@@ -12,6 +12,8 @@ import base64
 import datetime
 import html
 import json
+import math
+import random
 import re
 import subprocess
 from collections import defaultdict
@@ -105,37 +107,198 @@ def chip(x, y, label, t, dot=None):
 
 # ---------------------------------------------------------------- header
 
+W, H = 880, 210
+GROUND = 196
+
+COL = {
+    "light": dict(alps="#c6cce6", snow="#ffffff", snowshade="#e9ecf7", hills="#a9b2d8", city="#4a5275",
+                  sun="#ffcf7a", glow="#ffd99a", window="#4a5275", cloud="#ffffff", rail="#4a5275", gondola="#c8102e",
+                  roof=("#c9962e", "#2f6b4f", "#2a2f45", "#efe6cf")),
+    "dark": dict(alps="#28324a", snow="#c9d3e6", snowshade="#9aa6bf", hills="#1d2536", city="#0a0e14",
+                 sun="#ece6c6", glow="#8f8a6a", window="#f2c86b", cloud="#2a3346", rail="#0a0e14", gondola="#9e2a33",
+                 roof=("#9a7426", "#2b5a45", "#05070b", "#8d8571")),
+}
+
+
+def pts(seq):
+    return " ".join(f"{x:.1f},{y:.1f}" for x, y in seq)
+
+
+def alps():
+    # Far range; the Grossglockner (3798 m) is the steep summit at x=738 with the
+    # Kleinglockner shoulder and the Glocknerscharte notch to its left.
+    p = [(300, GROUND), (300, 156), (340, 146), (380, 140), (430, 132), (452, 112), (470, 120), (500, 98), (520, 108), (545, 88),
+         (566, 102), (590, 84), (612, 96), (640, 104), (664, 96), (690, 108), (708, 84), (720, 64),
+         (726, 57), (730, 63), (733, 60), (738, 36), (745, 52), (752, 60), (766, 80), (784, 96), (802, 88),
+         (826, 102), (852, 94), (880, 104), (880, GROUND)]
+    return p
+
+
+def snowline():
+    rnd = random.Random(2)
+    line = []
+    x = 300.0
+    while x <= 880:
+        y = 100 + rnd.uniform(-6, 6) - (18 if 715 < x < 760 else 0)
+        line.append((x, y))
+        x += 9
+    return [(300, 0)] + line + [(880, 0)]
+
+
+def hills():
+    d = f"M300 {GROUND} L300 170"
+    x, y = 300, 170
+    rnd = random.Random(4)
+    while x < 880:
+        nx = min(880, x + rnd.uniform(60, 110))
+        ny = 158 + rnd.uniform(-8, 10)
+        d += f" Q{(x + nx) / 2:.0f} {min(y, ny) - 16:.0f} {nx:.0f} {ny:.0f}"
+        x, y = nx, ny
+    return d + f" L880 {GROUND} Z"
+
+
+def houses(c, theme):
+    rnd = random.Random(9)
+    out, wins = [], []
+    x = 480
+    skip = [(532, 690), (772, 864)]
+    while x < 880:
+        w = rnd.uniform(16, 30)
+        h = rnd.uniform(12, 26)
+        if not any(a < x + w / 2 < b for a, b in skip) or rnd.random() < 0.5:
+            out.append(f'<path d="M{x:.1f} {GROUND} V{GROUND - h:.1f} L{x + w / 2:.1f} {GROUND - h - 8:.1f} '
+                       f'L{x + w:.1f} {GROUND - h:.1f} V{GROUND}Z" fill="{c["city"]}"/>')
+            if theme == "dark":
+                for _ in range(rnd.randint(0, 2)):
+                    wx, wy = x + rnd.uniform(3, w - 5), GROUND - rnd.uniform(4, h - 3)
+                    wins.append(f'<rect class="win" x="{wx:.1f}" y="{wy:.1f}" width="2.2" height="2.6" '
+                                f'fill="{c["window"]}" style="animation-delay:-{rnd.uniform(0, 9):.1f}s"/>')
+        x += w + rnd.uniform(-4, 3)
+    return "".join(out), "".join(wins)
+
+
+def stephansdom(c, theme):
+    """Stephansdom: gothic south tower and the steep zigzag tile roof."""
+    f = c["city"]
+    tx = 548  # south tower axis
+    tower = [
+        f'<rect x="{tx - 11}" y="146" width="22" height="{GROUND - 146}" fill="{f}"/>',
+        f'<path d="M{tx - 13} 147 L{tx - 8} 136 L{tx - 3} 147 Z M{tx + 3} 147 L{tx + 8} 136 L{tx + 13} 147 Z '
+        f'M{tx - 5} 147 L{tx} 132 L{tx + 5} 147 Z" fill="{f}"/>',
+        f'<path d="M{tx - 9} 147 L{tx - 7.5} 118 H{tx + 7.5} L{tx + 9} 147 Z" fill="{f}"/>',
+        f'<path d="M{tx - 9.5} 119 L{tx - 5.5} 109 L{tx - 1.5} 119 Z M{tx + 1.5} 119 L{tx + 5.5} 109 L{tx + 9.5} 119 Z" fill="{f}"/>',
+    ]
+    # spire with crockets (small outward ticks along both edges)
+    left, right = [], []
+    top_y, base_y, half = 56.0, 118.0, 5.2
+    steps = 12
+    for i in range(steps + 1):
+        y = base_y - (base_y - top_y) * i / steps
+        w = half * (1 - i / steps)
+        left.append((tx - w, y))
+        right.append((tx + w, y))
+    d = f"M{tx - half} {base_y}"
+    for (x, y) in left[1:]:
+        d += f" L{x:.1f} {y + 2.2:.1f} L{x - 1.1:.1f} {y + 0.8:.1f} L{x:.1f} {y:.1f}"
+    for (x, y) in reversed(right[:-1]):
+        d += f" L{x + 1.1:.1f} {y - 1.4:.1f} L{x:.1f} {y:.1f}" if y < base_y else f" L{x:.1f} {y:.1f}"
+    d += " Z"
+    tower.append(f'<path d="{d}" fill="{f}"/>')
+    tower.append(f'<path d="M{tx} {top_y} V{top_y - 7} M{tx - 2.5} {top_y - 4.5} H{tx + 2.5}" stroke="{f}" stroke-width="1.2"/>')
+    # nave: walls and the steep roof with rows of coloured zigzag tiles
+    x0, x1, wall, ridge = 560, 662, 160, 102
+    roof_pts = f"{x0 - 4},{wall} {x0 + 14},{ridge} {x1 - 14},{ridge} {x1 + 4},{wall}"
+    nave = (f'<rect x="{x0}" y="{wall}" width="{x1 - x0}" height="{GROUND - wall}" fill="{f}"/>'
+            f'<clipPath id="roof-{theme}"><polygon points="{roof_pts}"/></clipPath>'
+            f'<polygon points="{roof_pts}" fill="{c["roof"][2]}"/>')
+    rows = ""
+    for r, y in enumerate(range(ridge + 7, wall + 4, 8)):
+        col = c["roof"][r % 4]
+        zz = f"M{x0 - 10} {y}" + "".join(f" l5 -5 l5 5" for _ in range(13))
+        rows += f'<path d="{zz}" fill="none" stroke="{col}" stroke-width="3.2" stroke-linejoin="miter"/>'
+    nave += (f'<g clip-path="url(#roof-{theme})">{rows}</g>'
+             f'<polygon points="{roof_pts}" fill="none" stroke="{f}" stroke-width="1.6"/>'
+             # gable cross at the west end and the lower choir roof to the east
+             f'<path d="M{x1 + 4} {wall} L{x1 + 22} {wall} L{x1 + 22} {GROUND} L{x1} {GROUND} Z" fill="{f}"/>'
+             f'<path d="M{x1 - 2} {wall} L{x1 + 10} {wall - 26} L{x1 + 24} {wall} Z" fill="{f}"/>')
+    return nave + "".join(tower)
+
+def riesenrad(c):
+    f = c["rail"]
+    cx, cy, r = 820, 130, 42
+    legs = (f'<path d="M{cx} {cy} L{cx - 24} {GROUND} M{cx} {cy} L{cx + 24} {GROUND} '
+            f'M{cx - 14} {cy + 38} H{cx + 14}" stroke="{f}" stroke-width="3" fill="none"/>')
+    spokes = "".join(
+        f'<line x1="{cx}" y1="{cy}" x2="{cx + r * math.cos(a):.1f}" y2="{cy + r * math.sin(a):.1f}" stroke="{f}" stroke-width=".9"/>'
+        for a in (k * 2 * math.pi / 30 for k in range(30)))
+    rim = (f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="none" stroke="{f}" stroke-width="2.2"/>'
+           f'<circle cx="{cx}" cy="{cy}" r="{r - 5}" fill="none" stroke="{f}" stroke-width=".9"/>')
+    gondolas = ""
+    for k in range(15):
+        a = k * 2 * math.pi / 15
+        gx, gy = cx + r * math.cos(a), cy + r * math.sin(a)
+        gondolas += (f'<g transform="translate({gx:.1f} {gy:.1f})"><g>'
+                     '<animateTransform attributeName="transform" type="rotate" from="0" to="-360" dur="90s" repeatCount="indefinite"/>'
+                     f'<rect x="-3.6" y="0.5" width="7.2" height="5.4" rx="1" fill="{c["gondola"]}"/></g></g>')
+    wheel = (f'<g><animateTransform attributeName="transform" type="rotate" from="0 {cx} {cy}" to="360 {cx} {cy}" '
+             f'dur="90s" repeatCount="indefinite"/>{spokes}{rim}{gondolas}</g>')
+    hub = f'<circle cx="{cx}" cy="{cy}" r="3.5" fill="{f}"/>'
+    return legs + wheel + hub
+
+
 def header(theme):
-    t = THEMES[theme]
-    w, h = 880, 210
-    style = (".b{animation:drift 18s ease-in-out infinite alternate;transform-box:fill-box;"
-             "transform-origin:center}.b2{animation-duration:23s;animation-delay:-6s}"
-             ".b3{animation-duration:29s;animation-delay:-12s}"
-             "@keyframes drift{0%{transform:translate(0,0) scale(1)}"
-             "50%{transform:translate(-40px,18px) scale(1.12)}"
-             "100%{transform:translate(30px,-14px) scale(.94)}}")
-    o = [svg_open(w, h, "Thomas. Infrastructure, self-hosting and native apps. IT consultant in Austria.", style),
-         '<defs><filter id="blur" x="-50%" y="-50%" width="200%" height="200%">'
-         '<feGaussianBlur stdDeviation="38"/></filter>'
-         f'<clipPath id="c"><rect width="{w}" height="{h}" rx="16"/></clipPath>'
-         '<pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse">'
-         f'<circle cx="1.5" cy="1.5" r="1.1" fill="{t["border"]}"/></pattern>'
-         '<linearGradient id="fade" x1="0" x2="1"><stop offset=".35" stop-color="#fff" stop-opacity="0"/>'
-         '<stop offset="1" stop-color="#fff" stop-opacity="1"/></linearGradient>'
-         '<mask id="m"><rect width="880" height="210" fill="url(#fade)"/></mask></defs>',
-         f'<g clip-path="url(#c)"><rect width="{w}" height="{h}" fill="{t["card"]}"/>',
-         f'<rect width="{w}" height="{h}" fill="url(#dots)" mask="url(#m)"/>',
-         '<g filter="url(#blur)" opacity=".85">',
-         f'<circle class="b" cx="690" cy="70" r="90" fill="{t["glow1"]}"/>',
-         f'<circle class="b b2" cx="790" cy="150" r="70" fill="{t["glow2"]}"/>',
-         f'<circle class="b b3" cx="600" cy="170" r="60" fill="{t["glow3"]}"/>',
-         '</g></g>',
-         f'<rect x=".5" y=".5" width="{w - 1}" height="{h - 1}" rx="15.5" fill="none" stroke="{t["border"]}"/>',
-         f'<text x="44" y="92" font-size="46" font-weight="700" letter-spacing="-1" fill="{t["text"]}">Thomas</text>',
-         f'<text x="46" y="128" font-size="18" fill="{t["text"]}">Infrastructure, self-hosting and native apps.</text>',
-         f'<text x="46" y="160" font-size="13" class="mono" fill="{t["muted"]}">IT consultant · Austria</text>',
-         '</svg>']
-    return "".join(o)
+    """Animated header: Grossglockner and the Alps behind Vienna."""
+    t, c = THEMES[theme], COL[theme]
+    rnd = random.Random(1)
+    sky = ""
+    if theme == "dark":
+        for _ in range(34):
+            x, y = rnd.uniform(420, 875), rnd.uniform(10, 84)
+            sky += (f'<circle class="s" cx="{x:.0f}" cy="{y:.0f}" r="{rnd.choice((0.6, 0.9, 1.2))}" fill="#e6edf3" '
+                    f'style="animation-delay:-{rnd.uniform(0, 5):.1f}s"/>')
+        sky += (f'<g filter="url(#blur)" opacity=".55"><circle cx="852" cy="34" r="26" fill="{c["glow"]}"/></g>'
+                f'<circle cx="852" cy="34" r="11" fill="{c["sun"]}"/>'
+                f'<circle cx="856" cy="31" r="10" fill="{t["card"]}" opacity=".9"/>')
+    else:
+        sky += (f'<g filter="url(#blur)" opacity=".9"><circle class="pulse" cx="846" cy="40" r="34" fill="{c["glow"]}"/></g>'
+                f'<circle cx="846" cy="40" r="13" fill="{c["sun"]}"/>')
+        for k, (x, y, s) in enumerate(((560, 40, 1.0), (690, 26, 0.8))):
+            sky += (f'<g class="cl c{k}" opacity=".9"><ellipse cx="{x}" cy="{y}" rx="{26 * s:.0f}" ry="{7 * s:.0f}" fill="{c["cloud"]}"/>'
+                    f'<ellipse cx="{x + 10 * s:.0f}" cy="{y - 5 * s:.0f}" rx="{14 * s:.0f}" ry="{7 * s:.0f}" fill="{c["cloud"]}"/></g>')
+    alps_pts = pts(alps())
+    snow = (f'<clipPath id="ac"><polygon points="{alps_pts}"/></clipPath>')
+    far = (f'<g class="far"><polygon points="{alps_pts}" fill="{c["alps"]}"/>'
+           f'<g clip-path="url(#ac)"><polygon points="{pts(snowline())}" fill="{c["snow"]}"/>'
+           f'<path d="M738 36 L745 52 L752 60 L766 80 L758 92 L744 84 L741 62 Z" fill="{c["snowshade"]}" opacity=".9"/></g></g>')
+    near = f'<path d="{hills()}" fill="{c["hills"]}"/>'
+    hs, wins = houses(c, theme)
+    city = (hs + stephansdom(c, theme) + riesenrad(c) +
+            f'<rect x="300" y="{GROUND - 1}" width="580" height="{H - GROUND + 1}" fill="{c["city"]}"/>' + wins)
+    style = (".s{animation:tw 4.5s ease-in-out infinite}@keyframes tw{0%,100%{opacity:.2}50%{opacity:.95}}"
+             ".win{animation:wn 9s steps(1) infinite}@keyframes wn{0%,82%{opacity:1}83%,100%{opacity:.25}}"
+             ".far{animation:par 40s ease-in-out infinite alternate}@keyframes par{to{transform:translateX(-14px)}}"
+             ".pulse{animation:pl 6s ease-in-out infinite;transform-box:fill-box;transform-origin:center}"
+             "@keyframes pl{0%,100%{transform:scale(1)}50%{transform:scale(1.12)}}"
+             ".cl{animation:dr 60s linear infinite alternate}.c1{animation-duration:80s}"
+             "@keyframes dr{to{transform:translateX(-70px)}}")
+    defs = ('<filter id="blur" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="14"/></filter>'
+            f'<clipPath id="c"><rect width="{W}" height="{H}" rx="16"/></clipPath>'
+            '<linearGradient id="fade" x1="0" x2="1"><stop offset=".43" stop-color="#fff" stop-opacity="0"/>'
+            '<stop offset=".56" stop-color="#fff"/></linearGradient>'
+            f'<mask id="m"><rect width="{W}" height="{H}" fill="url(#fade)"/></mask>{snow}')
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" '
+        'aria-label="Thomas. Infrastructure, self-hosting and native apps. IT consultant in Austria. '
+        'Illustration: Grossglockner and the Alps behind Vienna with the Stephansdom and the Riesenrad.">'
+        f"<style>text{{font-family:{FONT}}}.mono{{font-family:{MONO}}}{style}{REDUCED}</style><defs>{defs}</defs>"
+        f'<g clip-path="url(#c)"><rect width="{W}" height="{H}" fill="{t["card"]}"/>'
+        f'<g mask="url(#m)">{sky}{far}{near}{city}</g></g>'
+        f'<rect x=".5" y=".5" width="{W - 1}" height="{H - 1}" rx="15.5" fill="none" stroke="{t["border"]}"/>'
+        f'<text x="44" y="92" font-size="46" font-weight="700" letter-spacing="-1" fill="{t["text"]}">Thomas</text>'
+        f'<text x="46" y="128" font-size="18" fill="{t["text"]}">Infrastructure, self-hosting and native apps.</text>'
+        f'<text x="46" y="160" font-size="13" class="mono" fill="{t["muted"]}">IT consultant · Austria</text>'
+        "</svg>"
+    )
 
 
 # ---------------------------------------------------------------- cards
