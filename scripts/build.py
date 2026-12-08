@@ -112,10 +112,10 @@ GROUND = 196
 
 COL = {
     "light": dict(alps="#c6cce6", snow="#ffffff", snowshade="#e9ecf7", hills="#a9b2d8", city="#4a5275",
-                  sun="#ffcf7a", glow="#ffd99a", window="#4a5275", cloud="#ffffff", rail="#4a5275", gondola="#c8102e",
+                  sun="#ffcf7a", glow="#ffd99a", flood="#f8ead0", lancet="#2b3050", pane="#6a73a0", cloud="#ffffff", rail="#4a5275", gondola="#c8102e",
                   roof=("#c9962e", "#2f6b4f", "#2a2f45", "#efe6cf")),
     "dark": dict(alps="#28324a", snow="#c9d3e6", snowshade="#9aa6bf", hills="#1d2536", city="#0a0e14",
-                 sun="#ece6c6", glow="#8f8a6a", window="#f2c86b", cloud="#2a3346", rail="#0a0e14", gondola="#9e2a33",
+                 sun="#ece6c6", glow="#8f8a6a", flood="#f2c86b", lancet="#0a0e14", pane=None, cloud="#2a3346", rail="#0a0e14", gondola="#9e2a33",
                  roof=("#9a7426", "#2b5a45", "#05070b", "#8d8571")),
 }
 
@@ -157,9 +157,70 @@ def hills():
     return d + f" L880 {GROUND} Z"
 
 
+WIN_W, WIN_H = 1.8, 4.2      # one tall, narrow Altbau window
+WIN_GAP_X, WIN_GAP_Y = 2.6, 3.0
+WIN_SIDE, WIN_BASE, WIN_EAVE = 3.4, 4.0, 2.6  # free wall at the sides, above the ground, below the eaves
+WARM = ("#f6cf7a", "#ffe2a6", "#eab35c")       # three lamp tones
+
+
+def window_grid(x, w, h):
+    """Window positions of one house: per floor, its y and the x of every column."""
+    cols = int((w - 2 * WIN_SIDE + WIN_GAP_X) // (WIN_W + WIN_GAP_X))
+    floors = int((h - WIN_BASE - WIN_EAVE + WIN_GAP_Y) // (WIN_H + WIN_GAP_Y))
+    if cols < 1 or floors < 1:
+        return []
+    x0 = x + (w - (cols * WIN_W + (cols - 1) * WIN_GAP_X)) / 2
+    return [(GROUND - WIN_BASE - WIN_H - f * (WIN_H + WIN_GAP_Y),
+             [x0 + k * (WIN_W + WIN_GAP_X) for k in range(cols)]) for f in range(floors)]
+
+
+def panes(c, x, w, h):
+    """Windows of one house by day: every pane on the grid reflects the sky."""
+    return "".join(f'<rect x="{wx:.1f}" y="{y:.1f}" width="{WIN_W}" height="{WIN_H}" fill="{c["pane"]}"/>'
+                   for y, xs in window_grid(x, w, h) for wx in xs)
+
+
+def windows(rnd, x, w, h):
+    """Lit windows of one house at night.
+
+    The windows sit on a grid of floors and columns, centred on the facade. Most
+    floors stay dark. A lit floor is one flat: one or two neighbouring windows in
+    one lamp tone. A few flats switch off for a while and a few switch on, each
+    on its own slow cycle.
+    """
+    out = ""
+    for y, xs in window_grid(x, w, h):
+        cols = len(xs)
+        roll = rnd.random()
+        if roll < 0.16:
+            cls = "on"
+        elif roll < 0.21:
+            cls = "off"   # lit, switches off for a while
+        elif roll < 0.25:
+            cls = "late"  # dark, switches on for a while
+        else:
+            continue
+        n = min(cols, rnd.choice((1, 2, 2)))
+        k0 = rnd.randrange(cols - n + 1)
+        col = rnd.choice(WARM)
+        anim = ""
+        if cls != "on":
+            anim = f' style="animation-duration:{rnd.uniform(16, 28):.1f}s;animation-delay:-{rnd.uniform(0, 28):.1f}s"'
+        lit = ""
+        for wx in xs[k0:k0 + n]:
+            lit += (f'<rect x="{wx - 0.8:.1f}" y="{y - 0.8:.1f}" width="{WIN_W + 1.6:.1f}" height="{WIN_H + 1.6:.1f}" '
+                      f'rx=".8" fill="{col}" opacity=".1"/>'
+                      f'<rect x="{wx:.1f}" y="{y:.1f}" width="{WIN_W}" height="{WIN_H}" fill="{col}"/>')
+        out += f'<g class="{cls}"{anim}>{lit}</g>'
+    return out
+
+
 def houses(c, theme):
-    rnd = random.Random(9)
-    out, wins = [], []
+    """Gabled houses along the ground. Each house carries its own windows, so a
+    building in front (Stephansdom, Riesenrad) also covers the windows behind it."""
+    rnd = random.Random(9)      # house shapes: the same in both themes
+    lights = random.Random(10)  # windows: a separate stream, so they never move a house
+    out = []
     x = 480
     skip = [(532, 690), (772, 864)]
     while x < 880:
@@ -168,13 +229,9 @@ def houses(c, theme):
         if not any(a < x + w / 2 < b for a, b in skip) or rnd.random() < 0.5:
             out.append(f'<path d="M{x:.1f} {GROUND} V{GROUND - h:.1f} L{x + w / 2:.1f} {GROUND - h - 8:.1f} '
                        f'L{x + w:.1f} {GROUND - h:.1f} V{GROUND}Z" fill="{c["city"]}"/>')
-            if theme == "dark":
-                for _ in range(rnd.randint(0, 2)):
-                    wx, wy = x + rnd.uniform(3, w - 5), GROUND - rnd.uniform(4, h - 3)
-                    wins.append(f'<rect class="win" x="{wx:.1f}" y="{wy:.1f}" width="2.2" height="2.6" '
-                                f'fill="{c["window"]}" style="animation-delay:-{rnd.uniform(0, 9):.1f}s"/>')
+            out.append(windows(lights, x, w, h) if theme == "dark" else panes(c, x, w, h))
         x += w + rnd.uniform(-4, 3)
-    return "".join(out), "".join(wins)
+    return "".join(out)
 
 
 def stephansdom(c, theme):
@@ -208,7 +265,7 @@ def stephansdom(c, theme):
     # nave: walls and the steep roof with rows of coloured zigzag tiles
     x0, x1, wall, ridge = 560, 662, 160, 102
     roof_pts = f"{x0 - 4},{wall} {x0 + 14},{ridge} {x1 - 14},{ridge} {x1 + 4},{wall}"
-    nave = (f'<rect x="{x0}" y="{wall}" width="{x1 - x0}" height="{GROUND - wall}" fill="{f}"/>'
+    nave = (f'<rect x="{x0}" y="{wall}" width="{x1 + 22 - x0}" height="{GROUND - wall}" fill="{f}"/>'
             f'<clipPath id="roof-{theme}"><polygon points="{roof_pts}"/></clipPath>'
             f'<polygon points="{roof_pts}" fill="{c["roof"][2]}"/>')
     rows = ""
@@ -218,10 +275,34 @@ def stephansdom(c, theme):
         rows += f'<path d="{zz}" fill="none" stroke="{col}" stroke-width="3.2" stroke-linejoin="miter"/>'
     nave += (f'<g clip-path="url(#roof-{theme})">{rows}</g>'
              f'<polygon points="{roof_pts}" fill="none" stroke="{f}" stroke-width="1.6"/>'
-             # gable cross at the west end and the lower choir roof to the east
-             f'<path d="M{x1 + 4} {wall} L{x1 + 22} {wall} L{x1 + 22} {GROUND} L{x1} {GROUND} Z" fill="{f}"/>'
-             f'<path d="M{x1 - 2} {wall} L{x1 + 10} {wall - 26} L{x1 + 24} {wall} Z" fill="{f}"/>')
-    return nave + "".join(tower)
+             # the east tower beside the nave
+             # upright walls and a symmetric pointed roof on the same axis
+             f'<rect x="{x1}" y="{wall}" width="22" height="{GROUND - wall}" fill="{f}"/>'
+             f'<path d="M{x1 - 1} {wall} L{x1 + 11} {wall - 26} L{x1 + 23} {wall} Z" fill="{f}"/>')
+    dom = nave + "".join(tower)
+    # Light on the stone: floodlight from the ground at night, sunlight from
+    # the sky by day. The same walls, tower and spire take the wash.
+    lit = (f'<rect x="{tx - 11}" y="146" width="22" height="{GROUND - 146}"/>'
+           f'<path d="M{tx - 9} 147 L{tx - 7.5} 118 H{tx + 7.5} L{tx + 9} 147 Z"/>'
+           f'<path d="{d}"/>'
+           # nave and east tower in one rect, so no seam shows where they meet
+           f'<rect x="{x0}" y="{wall}" width="{x1 + 22 - x0}" height="{GROUND - wall}"/>')
+    stops = ((0, ".2"), (.35, ".07"), (1, "0")) if theme == "dark" else ((0, ".06"), (.5, ".16"), (1, ".26"))
+    dom += (f'<linearGradient id="wash-{theme}" gradientUnits="userSpaceOnUse" x1="0" y1="{GROUND}" x2="0" y2="50">'
+            + "".join(f'<stop offset="{o}" stop-color="{c["flood"]}" stop-opacity="{a}"/>' for o, a in stops)
+            + f'</linearGradient><g fill="url(#wash-{theme})">{lit}</g>')
+
+    # Gothic lancet windows, dark against the lit stone.
+    def lancet(cx, top, w, h):
+        return (f'M{cx - w / 2:.1f} {top + h:.1f} V{top + w * 0.7:.1f} '
+                f'Q{cx - w / 2:.1f} {top:.1f} {cx:.1f} {top - w * 0.3:.1f} '
+                f'Q{cx + w / 2:.1f} {top:.1f} {cx + w / 2:.1f} {top + w * 0.7:.1f} V{top + h:.1f} Z')
+    arches = "".join(lancet(x0 + 12 + i * 19.5, wall + 9, 5.2, 19) for i in range(5))
+    arches += lancet(x1 + 11, wall + 9, 4.4, 17)
+    arches += lancet(tx, 157, 6, 24) + lancet(tx, 124, 4, 15)
+    dom += f'<path d="{arches}" fill="{c["lancet"]}" opacity=".85"/>'
+    return dom
+
 
 def riesenrad(c):
     f = c["rail"]
@@ -271,11 +352,12 @@ def header(theme):
            f'<g clip-path="url(#ac)"><polygon points="{pts(snowline())}" fill="{c["snow"]}"/>'
            f'<path d="M738 36 L745 52 L752 60 L766 80 L758 92 L744 84 L741 62 Z" fill="{c["snowshade"]}" opacity=".9"/></g></g>')
     near = f'<path d="{hills()}" fill="{c["hills"]}"/>'
-    hs, wins = houses(c, theme)
-    city = (hs + stephansdom(c, theme) + riesenrad(c) +
-            f'<rect x="300" y="{GROUND - 1}" width="580" height="{H - GROUND + 1}" fill="{c["city"]}"/>' + wins)
+    city = (houses(c, theme) + stephansdom(c, theme) + riesenrad(c) +
+            f'<rect x="300" y="{GROUND - 1}" width="580" height="{H - GROUND + 1}" fill="{c["city"]}"/>')
     style = (".s{animation:tw 4.5s ease-in-out infinite}@keyframes tw{0%,100%{opacity:.2}50%{opacity:.95}}"
-             ".win{animation:wn 9s steps(1) infinite}@keyframes wn{0%,82%{opacity:1}83%,100%{opacity:.25}}"
+             ".off,.late{animation:lt 20s ease-in-out infinite}.late{opacity:0;animation-name:lt2}"
+             "@keyframes lt{0%,62%{opacity:1}66%,94%{opacity:0}98%,100%{opacity:1}}"
+             "@keyframes lt2{0%,62%{opacity:0}66%,94%{opacity:1}98%,100%{opacity:0}}"
              ".far{animation:par 40s ease-in-out infinite alternate}@keyframes par{to{transform:translateX(-14px)}}"
              ".pulse{animation:pl 6s ease-in-out infinite;transform-box:fill-box;transform-origin:center}"
              "@keyframes pl{0%,100%{transform:scale(1)}50%{transform:scale(1.12)}}"
