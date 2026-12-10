@@ -1,0 +1,49 @@
+# Rebuild the profile README every day: latest releases and tags on the
+# project cards, and the GitHub Actions runner time of every account.
+# Commits only when an asset or the README changed.
+#
+# Secrets (read-only fine-grained tokens, one per account, see scripts/build.py):
+#   GH_TOKEN_TRAKTUNER   owner traktuner:  All repositories, Metadata: read, Plan: read
+#   GH_TOKEN_ONCLOUD_AT  owner OnCloud-at: All repositories, Metadata: read, Administration: read
+# A missing or expired token makes the run fail; nothing is committed then.
+name: Update profile
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-profile
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build README and assets
+        env:
+          GH_TOKEN_TRAKTUNER: ${{ secrets.GH_TOKEN_TRAKTUNER }}
+          GH_TOKEN_ONCLOUD_AT: ${{ secrets.GH_TOKEN_ONCLOUD_AT }}
+        run: |
+          test -n "$GH_TOKEN_TRAKTUNER" || { echo "::error::Secret GH_TOKEN_TRAKTUNER is missing"; exit 1; }
+          test -n "$GH_TOKEN_ONCLOUD_AT" || { echo "::error::Secret GH_TOKEN_ONCLOUD_AT is missing"; exit 1; }
+          python3 -I scripts/build.py
+
+      - name: Commit changes
+        run: |
+          git add README.md assets
+          if git diff --cached --quiet; then
+            echo "No changes."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "Update profile data"
+          git push

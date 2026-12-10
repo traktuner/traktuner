@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
 """Render the SVG assets of the profile README and refresh its numbers.
 
-Needs the `gh` CLI, logged in with the `user` and `admin:org` scopes
-(billing usage is only read). Writes assets/*.svg and the block between
-the STATS markers in README.md. Only totals are published, never the names
-of private repositories.
+Writes assets/*.svg and the block between the STATS markers in README.md.
+Only totals are published, never the names of private repositories.
+
+Authentication, per account (USER and every entry of ORGS):
+- If GH_TOKEN_<ACCOUNT> is set (account name in upper case, every other
+  character than A-Z and 0-9 replaced by "_", e.g. GH_TOKEN_ONCLOUD_AT),
+  every request about that account uses this token. The workflow
+  .github/workflows/update.yml sets these from repository secrets.
+- If it is not set, the request uses the login of the `gh` CLI.
+Each fine-grained token needs "All repositories" with the repository
+permission "Metadata: read" (private ones included, to tell public from
+private minutes) and read access to billing usage: "Plan: read" for a
+user, "Administration: read" for an org.
 
 Usage: python3 -I scripts/build.py
 """
@@ -13,6 +22,7 @@ import datetime
 import html
 import json
 import math
+import os
 import random
 import re
 import subprocess
@@ -66,16 +76,42 @@ PROJECTS = [
 REDUCED = "@media (prefers-reduced-motion: reduce){*{animation:none!important}}"
 
 
-def gh(*args):
-    out = subprocess.run(["gh", *args], check=True, capture_output=True, text=True)
+def token_env(account):
+    return "GH_TOKEN_" + re.sub(r"[^A-Z0-9]", "_", account.upper())
+
+
+def gh(account, *args):
+    """Run `gh` for one account and return its JSON output.
+
+    Uses GH_TOKEN_<ACCOUNT> when it is set, else the gh CLI login.
+    Raises GhError with gh's message when gh fails.
+    """
+    env = dict(os.environ)
+    token = os.environ.get(token_env(account))
+    if token:
+        env["GH_TOKEN"] = token
+    out = subprocess.run(["gh", *args], capture_output=True, text=True, env=env)
+    if out.returncode:
+        raise GhError(f"gh {' '.join(args)} failed for {account}: {out.stderr.strip()}")
     return json.loads(out.stdout) if out.stdout.strip() else None
 
 
-def gh_ok(*args):
+class GhError(RuntimeError):
+    pass
+
+
+def gh_optional(account, *args):
+    """Like gh(), but returns None when the resource does not exist (HTTP 404).
+
+    Any other failure (auth, rate limit, network) still raises, so a broken
+    token can never publish a card without its version.
+    """
     try:
-        return gh(*args)
-    except subprocess.CalledProcessError:
-        return None
+        return gh(account, *args)
+    except GhError as e:
+        if "HTTP 404" in str(e):
+            return None
+        raise
 
 
 def esc(s):
@@ -386,22 +422,23 @@ def header(theme):
 # ---------------------------------------------------------------- cards
 
 def latest_version(repo):
-    rel = gh_ok("api", f"repos/{repo}/releases/latest")
+    owner = repo.split("/")[0]
+    rel = gh_optional(owner, "api", f"repos/{repo}/releases/latest")
     if rel and rel.get("tag_name"):
         return rel["tag_name"]
-    tags = gh_ok("api", f"repos/{repo}/tags?per_page=1") or []
+    tags = gh_optional(owner, "api", f"repos/{repo}/tags?per_page=1") or []
     return tags[0]["name"] if tags else None
 
 
 def repo_meta(repo):
-    r = gh("api", f"repos/{repo}")
+    r = gh(repo.split("/")[0], "api", f"repos/{repo}")
     return dict(lang=r.get("language") or "", version=latest_version(repo))
 
 
 def icon_markup(theme):
     """App icon from the encrypted-memories repo, inlined as a nested SVG."""
     name = "EncryptedMemories-dark.svg" if theme == "dark" else "EncryptedMemories.svg"
-    raw = gh("api", f"repos/{FEATURED['repo']}/contents/Branding/{name}")["content"]
+    raw = gh(FEATURED["repo"].split("/")[0], "api", f"repos/{FEATURED['repo']}/contents/Branding/{name}")["content"]
     svg = base64.b64decode(raw).decode()
     if re.search(r"<script|href=|on\w+=", svg, re.I):
         raise SystemExit(f"refusing to inline {name}: it contains scripts or links")
@@ -456,9 +493,23 @@ def card(theme, p, meta):
 
 # ---------------------------------------------------------------- runner minutes
 
-def private_repos(owner):
-    rows = gh("repo", "list", owner, "--limit", "500", "--json", "name,isPrivate")
-    return {r["name"] for r in rows if r["isPrivate"]}
+def private_repos(owner, kind):
+    """Names of the account's private repositories.
+
+    A token without access to private repositories lists none, and their
+    minutes would silently count as public. GitHub reports the number of
+    private repositories of an organization, so a mismatch stops the build.
+    For a user account a fine-grained token gets no such number; there the
+    token must have "All repositories" with "Metadata: read".
+    """
+    rows = gh(owner, "repo", "list", owner, "--limit", "500", "--json", "name,isPrivate")
+    private = {r["name"] for r in rows if r["isPrivate"]}
+    if kind == "organizations":
+        expected = gh(owner, "api", f"orgs/{owner}").get("total_private_repos")
+        if expected is not None and expected != len(private):
+            raise GhError(f"{owner}: the token lists {len(private)} of {expected} private repositories; "
+                          "give it All repositories with Metadata: read")
+    return private
 
 
 def collect(kind, name):
@@ -468,17 +519,17 @@ def collect(kind, name):
     the name after deletion, so only repositories that are private now count
     as private. Renamed or deleted repositories count as public.
     """
-    private = private_repos(name)
+    private = private_repos(name, kind)
     monthly, total, public = defaultdict(float), 0.0, 0.0
     today = datetime.date.today()
     for year in range(FIRST_YEAR, today.year + 1):
         # The yearly report attributes minutes to the wrong repositories;
         # only the monthly report has correct repository names.
-        if not gh("api", f"{kind}/{name}/settings/billing/usage?year={year}").get("usageItems"):
+        if not gh(name, "api", f"{kind}/{name}/settings/billing/usage?year={year}").get("usageItems"):
             continue
         items = []
         for month in range(1, 13 if year < today.year else today.month + 1):
-            items += gh("api", f"{kind}/{name}/settings/billing/usage?year={year}&month={month}").get("usageItems", [])
+            items += gh(name, "api", f"{kind}/{name}/settings/billing/usage?year={year}&month={month}").get("usageItems", [])
         for i in items:
             if i["product"] != "actions" or i["unitType"] != "Minutes":
                 continue
@@ -573,7 +624,7 @@ def main():
     fmeta = repo_meta(FEATURED["repo"])
     metas = [repo_meta(p["repo"]) for p in PROJECTS]
 
-    accounts = [(USER, *collect("users", USER))] + [(o, *collect("orgs", o)) for o in ORGS]
+    accounts = [(USER, *collect("users", USER))] + [(o, *collect("organizations", o)) for o in ORGS]
     series = [dict(name=n, monthly=mo, key="a" if i == 0 else "b") for i, (n, mo, _, _) in enumerate(accounts)]
     totals_h = [tot / 60 for _, _, tot, _ in accounts]
     grand_min = sum(tot for _, _, tot, _ in accounts)
