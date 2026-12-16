@@ -12,7 +12,7 @@ Most of what you find here started as a fix for my own setup. When something tur
 <br>
 
 <!-- STATS:START -->
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/runner-time-dark.svg"><img alt="10 067 hours on GitHub-hosted runners since March 2025: traktuner 2 671 h, OnCloud-at 7 396 h" src="assets/runner-time-light.svg"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/runner-time-dark.svg"><img alt="10 075 hours on GitHub-hosted runners since March 2025: traktuner 2 673 h, OnCloud-at 7 403 h" src="assets/runner-time-light.svg"></picture>
 
 <sub>99 % of that ran in public repositories, where GitHub-hosted runners are free. I hope it stays that way. Updated 2026-12-16.</sub>
 <!-- STATS:END -->
